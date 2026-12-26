@@ -140,12 +140,13 @@ static int indexTable(void) {
 }
 typedef uintptr_t (*SetText)(void *, const char *);
 static SetText original;
+#include "scan.inc"
 static uintptr_t display(void *ui, const char *name, I id, uintptr_t source) {
   char decorated[256];
   if (name && *name && id < sizeof ids && ids[id] &&
-      (source == 0 || source == (uintptr_t)(base + 0x4af9c1) ||
-       source == (uintptr_t)(base + 0x4b00ff))) {
-    U *settings = *(U **)(base + 0xc624a0);
+      (source == 0 || source == (uintptr_t)(base + layout.callers[0]) ||
+       source == (uintptr_t)(base + layout.callers[1]))) {
+    U *settings = *(U **)(base + layout.settings);
     if (settings && !settings[0x623a32]) {
       I i = 0;
       while (i < 248 && name[i]) {
@@ -153,7 +154,7 @@ static uintptr_t display(void *ui, const char *name, I id, uintptr_t source) {
         i++;
       }
       if (i < 248) {
-        U *mgr = *(U **)(base + 0xc624d8);
+        U *mgr = *(U **)(base + layout.manager);
         U *tex = mgr ? *(U **)(mgr + 0x6d0) : 0;
         if (badgeReady && tex && rd(tex + 0x1c) == 1024 &&
             rd(tex + 0x20) == 1024)
@@ -175,26 +176,28 @@ static const U load[3][16] = {{0x44, 0x8b, 0x84, 0x24, 0xc8, 0, 0, 0, 0x4c,
                                0x8b, 0x8c, 0x24, 0x80, 0, 0, 0},
                               {0x45, 0x89, 0xf0, 0x45, 0x8b, 0x8c, 0x24, 0x88,
                                0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90}};
-static I sites[] = {0x53ac3a, 0x546134, 0x36117c};
-static int install(void) {
-  I pe = rd(base + 60);
-  if (rd(base + pe + 8) != 0x6adfeda6 || rd(base + pe + 80) != 0xcf1000)
-    return 0;
-  original = (SetText)(base + 0x589f20);
+static const char *install(void) {
+  const char *error = resolve();
+  if (error) {
+    logline(error);
+    return " - inactive: missing, ambiguous or incompatible signature\r\n";
+  }
+  const I *sites = layout.sites;
+  original = (SetText)(base + layout.setter);
   for (int i = 0; i < 3; i++) {
     U *p = base + sites[i];
-    if (*p != 0xe8 || sites[i] + 5 + rd(p + 1) != 0x589f20)
-      return 0;
+    if (*p != 0xe8 || sites[i] + 5 + rd(p + 1) != layout.setter)
+      return "Inactive: changed text call site\r\n";
   }
-  if (indexTable() == 0)
-    return 0;
+  if (!indexTable())
+    return "Inactive: missing or incompatible JP voice table\r\n";
   prepareBadge();
   U *code = 0;
   for (uintptr_t delta = 0x1000000; delta < 0x70000000 && !code; delta += 65536)
     code = VirtualAlloc((void *)((uintptr_t)base + delta), 4096,
                         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
   if (!code)
-    return 0;
+    return "Inactive: hook memory setup failed\r\n";
   DWORD old[3], tmp;
   for (int i = 0; i < 3; i++) {
     U *t = code + i * 32;
@@ -207,13 +210,13 @@ static int install(void) {
     t[27] = 0xe0;
   }
   if (!VirtualProtect(code, 4096, PAGE_EXECUTE_READ, &tmp))
-    return 0;
+    return "Inactive: hook memory setup failed\r\n";
   FlushInstructionCache(GetCurrentProcess(), code, 4096);
   for (int i = 0; i < 3; i++) {
     if (!VirtualProtect(base + sites[i], 5, PAGE_EXECUTE_READWRITE, old + i)) {
       while (i-- > 0)
         VirtualProtect(base + sites[i], 5, old[i], &tmp);
-      return 0;
+      return "Inactive: hook memory setup failed\r\n";
     }
   }
   for (int i = 0; i < 3; i++) {
@@ -223,7 +226,8 @@ static int install(void) {
     VirtualProtect(p, 5, old[i], &tmp);
     FlushInstructionCache(GetCurrentProcess(), p, 5);
   }
-  return 1;
+  return badgeReady ? "Ready: badge 220 JP dialogue + history\r\n"
+                    : "Ready: text only (check atlas or PAC)\r\n";
 }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID reserved) {
   if (why != DLL_PROCESS_ATTACH)
@@ -234,10 +238,6 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID reserved) {
     return TRUE;
   while (root && path[root - 1] != 92)
     root--;
-  logline(install() ? (badgeReady ? "Ready: badge 220 JP dialogue + history\r\n"
-                                  : "Ready: text only (atlas conflict, missing "
-                                    "or unsupported PAC, or write failed)\r\n")
-                    : "Inactive: unsupported build, changed calls or missing "
-                      "JP voice table\r\n");
+  logline(install());
   return TRUE;
 }
